@@ -6,8 +6,8 @@ import time
 from bs4 import BeautifulSoup
 import requests
 
-BOT_TOKEN = os.environ["9076427630:AAFCMhTtDeXtE8GVcafq79q6WGGLyTcHp08"]
-CHAT_ID = os.environ["8820650668"]
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+CHAT_ID = os.environ["CHAT_ID"]
 PINCODE = "411046"
 STATE_FILE = "state.json"
 
