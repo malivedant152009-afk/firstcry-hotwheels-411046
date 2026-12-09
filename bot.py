@@ -10,7 +10,7 @@ CHAT_ID = os.environ["CHAT_ID"]
 PINCODE = "411046"
 STATE_FILE = "state.json"
 
-API_URL = "https://www.firstcry.com/svcs/SearchResult.svc/GetSearchResultProductsPaging"
+API_URL = "https://firstcry.com"
 
 
 def load_state():
@@ -30,9 +30,10 @@ def save_state(state):
 
 def send_telegram(message):
   token = BOT_TOKEN.strip()
-url = f"https://telegram.org{token}/sendMessage"
+  chat_id = CHAT_ID.strip()
+  url = f"https://telegram.org{token}/sendMessage"
   payload = {
-      "chat_id": CHAT_ID.strip(),
+      "chat_id": chat_id,
       "text": message,
       "parse_mode": "HTML",
       "disable_web_page_preview": False,
@@ -106,6 +107,7 @@ def classify_hotwheels(title, mrp):
       "colour shifters",
       "mario kart",
       "yoshi bike",
+      "bike",
       "racerverse",
       "skate",
       "pull-back",
@@ -260,6 +262,7 @@ def run_single_check():
           f"{item['url']}"
       )
       send_telegram(msg)
+      time.sleep(0.5)
 
   save_state(current_state)
 
