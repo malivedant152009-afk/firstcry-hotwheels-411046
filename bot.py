@@ -3,7 +3,6 @@ import os
 import random
 import re
 import time
-from bs4 import BeautifulSoup
 import requests
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
@@ -11,12 +10,7 @@ CHAT_ID = os.environ["CHAT_ID"]
 PINCODE = "411046"
 STATE_FILE = "state.json"
 
-SEARCH_URLS = [
-    "https://firstcry.com",
-    "https://firstcry.com",
-    "https://firstcry.com",
-    "https://firstcry.com",
-]
+API_URL = "https://www.firstcry.com/svcs/SearchResult.svc/GetSearchResultProductsPaging"
 
 
 def load_state():
@@ -49,26 +43,39 @@ def send_telegram(message):
 def create_session():
   session = requests.Session()
   session.headers.update({
-      "User-Agent": (
+      "accept": "application/json, text/javascript, */*; q=0.01",
+      "accept-language": "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7",
+      "content-type": "application/json; charset=utf-8",
+      "referer": "https://firstcry.com",
+      "user-agent": (
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
           "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
       ),
-      "Accept-Language": "en-IN,en;q=0.9",
-      "Referer": "https://firstcry.com",
+      "x-requested-with": "XMLHttpRequest",
   })
-  for cookie_name in ["pcode", "pincode", "fc_pcode"]:
-    session.cookies.set(cookie_name, PINCODE, domain=".firstcry.com")
+  session.cookies.set("globalPincode", PINCODE, domain=".firstcry.com")
+  session.cookies.set(
+      "globalpincodelocality",
+      f"{PINCODE}%7CPune%7CMaharashtra",
+      domain=".firstcry.com",
+  )
+  session.cookies.set("_$FCC$_", "IN", domain=".firstcry.com")
   return session
+
+
+def build_product_url(title, pid):
+  slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+  return f"https://firstcry.com{slug}/{pid}/product-detail"
 
 
 def classify_hotwheels(title, mrp):
   t = title.lower()
 
   # Must be Hot Wheels
-  if "hot wheels" not in t and "hotwheels" not in t:
+  if "hot wheels" not in t and "hotwheel" not in t:
     return None
 
-  # Exclude multi-packs, tracks, monster trucks, playsets
+  # Exclude multi-packs, 2-packs, bikes, tracks, monster trucks, playsets, dioramas
   blocked_keywords = [
       "pack of",
       "2 pack",
@@ -83,6 +90,9 @@ def classify_hotwheels(title, mrp):
       "10-pack",
       "20 pack",
       "20-pack",
+      "bundle of",
+      "set of",
+      "collector set",
       "track",
       "launcher",
       "playset",
@@ -91,13 +101,16 @@ def classify_hotwheels(title, mrp):
       "monster truck",
       "color reveal",
       "colour reveal",
+      "color shifters",
+      "colour shifters",
       "mario kart",
+      "yoshi bike",
       "racerverse",
       "skate",
       "pull-back",
       "pull back",
       "display case",
-      "action drivers",
+      "action",
       "city",
       "stunt",
       "loop",
@@ -117,11 +130,11 @@ def classify_hotwheels(title, mrp):
       return "TEAM TRANSPORT"
     return None
 
-  # Block generic non-Team-Transport haulers/transporters
+  # Block non-Team-Transport haulers
   if "hauler" in t or "transporter" in t:
     return None
 
-  # 2. Premium series (~₹549)
+  # 2. Premium single cars (~₹549)
   premium_keywords = [
       "premium",
       "car culture",
@@ -142,117 +155,63 @@ def classify_hotwheels(title, mrp):
   if any(word in t for word in premium_keywords) or (450 <= mrp_val <= 850):
     return "PREMIUM"
 
-  # 3. Mainline (~₹179)
+  # 3. Mainline single cars (~₹179)
   if mrp_val == 0 or (100 <= mrp_val <= 260):
     return "MAINLINE"
 
   return None
 
 
-def verify_pincode_stock(session, product_url, pid):
-  try:
-    resp = session.get(product_url, timeout=15)
-    if resp.status_code != 200:
-      return False, 0, ""
-
-    page_text = resp.text.lower()
-
-    # Block out-of-stock or non-deliverable items for 411046
-    blocked_phrases = [
-        "out of stock",
-        "currently unavailable",
-        "notify me",
-        "sold out",
-        f"not deliverable to {PINCODE}",
-        "not serviceable",
-        "cannot be delivered",
-    ]
-    if any(phrase in page_text for phrase in blocked_phrases):
-      return False, 0, ""
-
-    if "add to cart" not in page_text and "buy now" not in page_text:
-      return False, 0, ""
-
-    qty_match = re.search(
-        r"(\d+)\s*(?:left|available|in stock)", page_text
-    )
-    qty = int(qty_match.group(1)) if qty_match else 1
-    if qty <= 0:
-      return False, 0, ""
-
-    soup = BeautifulSoup(resp.text, "html.parser")
-    full_text = soup.get_text(" ", strip=True)
-    del_match = re.search(
-        r"(Get it by [A-Za-z]+,\s*[A-Za-z]+\s*\d+)", full_text, re.I
-    )
-    delivery = del_match.group(1) if del_match else f"Deliverable to {PINCODE}"
-
-    return True, qty, delivery
-
-  except Exception as e:
-    print(f"Error verifying product {pid}: {e}")
-    return False, 0, ""
-
-
-def fetch_available_cars():
+def fetch_api_products():
   session = create_session()
   available_items = {}
 
-  for url in SEARCH_URLS:
+  # Scan pages 1 to 6 sorted by newest arrivals (covers up to 300 Hot Wheels items)
+  for page_no in range(1, 7):
+    params = {
+        "PageNo": page_no,
+        "PageSize": 50,
+        "SortExpression": "newarrivals",
+        "OnSale": 5,
+        "SearchString": "brand",
+        "MasterBrand": 113,
+        "pcode": PINCODE,
+        "isclub": 0,
+    }
     try:
-      resp = session.get(url, timeout=20)
+      resp = session.get(API_URL, params=params, timeout=20)
       if resp.status_code != 200:
-        continue
+        print(f"Page {page_no} HTTP {resp.status_code}")
+        break
 
-      soup = BeautifulSoup(resp.text, "html.parser")
-      cards = soup.select("[data-pid], .list_block")
+      outer_data = resp.json()
+      raw_inner = outer_data.get("ProductResponse", "{}")
+      inner_data = (
+          json.loads(raw_inner) if isinstance(raw_inner, str) else raw_inner
+      )
+      products = inner_data.get("Products", [])
 
-      for card in cards:
-        card_text = card.get_text(" ", strip=True).lower()
+      if not products:
+        break
 
-        if (
-            "out of stock" in card_text
-            or "notify me" in card_text
-            or "sold out" in card_text
-        ):
+      for p in products:
+        pid = str(p.get("PId", "")).strip()
+        title = str(p.get("PNm", "")).strip()
+        mrp = str(p.get("MRP", "0")).strip()
+        price = str(p.get("discprice") or mrp).strip()
+        shipping = str(p.get("shippingdate", "")).strip()
+
+        try:
+          stock = int(float(p.get("CrntStock", 0)))
+        except (ValueError, TypeError):
+          stock = 0
+
+        # Strictly skip out-of-stock or non-deliverable items
+        if stock <= 0 or not shipping or "not deliverable" in shipping.lower():
           continue
-
-        pid = card.get("data-pid")
-        link_tag = card.select_one("a[href*='firstcry.com']") or card.select_one(
-            "a"
-        )
-        if not link_tag:
-          continue
-
-        href = link_tag.get("href", "")
-        if href.startswith("/"):
-          href = "https://firstcry.com" + href
-        clean_url = href.split("?")[0]
-
-        if not pid:
-          m = re.search(r"/(\d+)(?:/product-detail|$)", clean_url)
-          pid = m.group(1) if m else None
-        if not pid or pid in available_items:
-          continue
-
-        title = (
-            link_tag.get("title") or link_tag.get_text(strip=True) or ""
-        ).strip()
-        if not title:
-          continue
-
-        prices = re.findall(r"₹\s*(\d+(?:\.\d+)?)", card.get_text(" "))
-        price = prices[0] if len(prices) >= 1 else "179"
-        mrp = prices[1] if len(prices) >= 2 else price
 
         category = classify_hotwheels(title, mrp)
         if not category:
-          continue
-
-        is_available, qty, delivery = verify_pincode_stock(
-            session, clean_url, pid
-        )
-        if not is_available or qty <= 0:
           continue
 
         available_items[pid] = {
@@ -261,13 +220,14 @@ def fetch_available_cars():
             "name": title,
             "price": price,
             "mrp": mrp,
-            "qty": qty,
-            "delivery": delivery,
-            "url": clean_url,
+            "qty": stock,
+            "delivery": shipping,
+            "url": build_product_url(title, pid),
         }
 
     except Exception as e:
-      print(f"Error scanning {url}: {e}")
+      print(f"Error on page {page_no}: {e}")
+      break
 
   return list(available_items.values())
 
@@ -275,7 +235,7 @@ def fetch_available_cars():
 def run_single_check():
   previous_state = load_state()
   current_state = {}
-  products = fetch_available_cars()
+  products = fetch_api_products()
 
   print(f"Found {len(products)} IN-STOCK Hot Wheels items for {PINCODE}")
 
@@ -288,6 +248,7 @@ def run_single_check():
 
     current_state[pid] = qty
 
+    # Send Telegram alert only when item wasn't in stock in the previous check
     was_in_stock = previous_state.get(pid, 0) > 0
     if not was_in_stock:
       msg = (
