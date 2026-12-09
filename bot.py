@@ -29,9 +29,10 @@ def save_state(state):
 
 
 def send_telegram(message):
-  url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
+  token = BOT_TOKEN.strip()
+  url = f"https://telegram.org{token}/sendMessage"
   payload = {
-      "chat_id": CHAT_ID,
+      "chat_id": CHAT_ID.strip(),
       "text": message,
       "parse_mode": "HTML",
       "disable_web_page_preview": False,
