@@ -47,8 +47,18 @@ def create_session():
   session.headers.update({
       "accept": "application/json, text/javascript, */*; q=0.01",
       "accept-language": "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7",
-      "content-type": "application/json; charset=utf-8",
-      "referer": "https://firstcry.com",
+      "referer": (
+          "https://firstcry.com"
+          "&q=ard-hotwheels&ref2=q_ard_hotwheels&asid=53241"
+      ),
+      "sec-ch-ua": (
+          '"Chromium";v="131", "Not.A/Brand";v="24", "Google Chrome";v="131"'
+      ),
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"Windows"',
+      "sec-fetch-dest": "empty",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-site": "same-origin",
       "user-agent": (
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
           "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -62,6 +72,21 @@ def create_session():
       domain=".firstcry.com",
   )
   session.cookies.set("_$FCC$_", "IN", domain=".firstcry.com")
+
+  # Warm up FirstCry session cookies just like a browser
+  try:
+    session.get(
+        "https://firstcry.com",
+        headers={
+            "accept": (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            )
+        },
+        timeout=15,
+    )
+  except Exception:
+    pass
+
   return session
 
 
@@ -73,11 +98,9 @@ def build_product_url(title, pid):
 def classify_hotwheels(title, mrp):
   t = title.lower()
 
-  # Must be Hot Wheels
   if "hot wheels" not in t and "hotwheel" not in t:
     return None
 
-  # Exclude multi-packs, 2-packs, bikes, tracks, monster trucks, playsets, dioramas
   blocked_keywords = [
       "pack of",
       "2 pack",
@@ -127,17 +150,14 @@ def classify_hotwheels(title, mrp):
   except (ValueError, TypeError):
     mrp_val = 0
 
-  # 1. Team Transport (~₹1,399 - ₹1,499)
   if "team transport" in t:
     if mrp_val == 0 or 900 <= mrp_val <= 2000:
       return "TEAM TRANSPORT"
     return None
 
-  # Block non-Team-Transport haulers
   if "hauler" in t or "transporter" in t:
     return None
 
-  # 2. Premium single cars (~₹549)
   premium_keywords = [
       "premium",
       "car culture",
@@ -158,7 +178,6 @@ def classify_hotwheels(title, mrp):
   if any(word in t for word in premium_keywords) or (450 <= mrp_val <= 850):
     return "PREMIUM"
 
-  # 3. Mainline single cars (~₹179)
   if mrp_val == 0 or (100 <= mrp_val <= 260):
     return "MAINLINE"
 
@@ -168,8 +187,8 @@ def classify_hotwheels(title, mrp):
 def fetch_api_products():
   session = create_session()
   available_items = {}
+  fetch_ok = False
 
-  # Scan pages 1 to 6 sorted by newest arrivals (covers up to 300 Hot Wheels items)
   for page_no in range(1, 7):
     params = {
         "PageNo": page_no,
@@ -183,8 +202,11 @@ def fetch_api_products():
     }
     try:
       resp = session.get(API_URL, params=params, timeout=20)
-      if resp.status_code != 200:
-        print(f"Page {page_no} HTTP {resp.status_code}")
+      if resp.status_code != 200 or not resp.text.strip().startswith("{"):
+        print(
+            f"Page {page_no} blocked/non-JSON (status {resp.status_code},"
+            f" len {len(resp.text)})"
+        )
         break
 
       outer_data = resp.json()
@@ -193,6 +215,7 @@ def fetch_api_products():
           json.loads(raw_inner) if isinstance(raw_inner, str) else raw_inner
       )
       products = inner_data.get("Products", [])
+      fetch_ok = True
 
       if not products:
         break
@@ -209,7 +232,6 @@ def fetch_api_products():
         except (ValueError, TypeError):
           stock = 0
 
-        # Strictly skip out-of-stock or non-deliverable items
         if stock <= 0 or not shipping or "not deliverable" in shipping.lower():
           continue
 
@@ -228,19 +250,29 @@ def fetch_api_products():
             "url": build_product_url(title, pid),
         }
 
+      time.sleep(random.uniform(1.0, 2.0))
+
     except Exception as e:
       print(f"Error on page {page_no}: {e}")
       break
 
-  return list(available_items.values())
+  return fetch_ok, list(available_items.values())
 
 
 def run_single_check():
   previous_state = load_state()
-  current_state = {}
-  products = fetch_api_products()
+  fetch_ok, products = fetch_api_products()
+
+  # Protect state.json: if FirstCry blocked/failed this check, do NOT wipe previous_state!
+  if not fetch_ok or len(products) == 0:
+    print(
+        f"Skipping state update (fetch_ok={fetch_ok}, items={len(products)})"
+        " to prevent duplicate alerts."
+    )
+    return
 
   print(f"Found {len(products)} IN-STOCK Hot Wheels items for {PINCODE}")
+  current_state = {}
 
   for item in products:
     pid = str(item["id"])
@@ -251,7 +283,6 @@ def run_single_check():
 
     current_state[pid] = qty
 
-    # Send Telegram alert only when item wasn't in stock in the previous check
     was_in_stock = previous_state.get(pid, 0) > 0
     if not was_in_stock:
       msg = (
@@ -268,7 +299,6 @@ def run_single_check():
 
 
 if __name__ == "__main__":
-  # Runs 2 checks spaced ~3 minutes apart inside each 6-minute GitHub Actions cycle
   for cycle in range(1, 3):
     print(f"--- Starting check {cycle}/2 ---")
     run_single_check()
