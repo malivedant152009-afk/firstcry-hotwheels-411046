@@ -3,7 +3,7 @@ import os
 import random
 import re
 import time
-import requests
+from curl_cffi import requests
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
@@ -43,25 +43,14 @@ def send_telegram(message):
 
 
 def create_session():
-  session = requests.Session()
+  # Impersonate real Chrome TLS fingerprint so FirstCry CDN returns JSON instead of HTML challenge
+  session = requests.Session(impersonate="chrome")
   session.headers.update({
       "accept": "application/json, text/javascript, */*; q=0.01",
       "accept-language": "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7",
       "referer": (
           "https://firstcry.com"
           "&q=ard-hotwheels&ref2=q_ard_hotwheels&asid=53241"
-      ),
-      "sec-ch-ua": (
-          '"Chromium";v="131", "Not.A/Brand";v="24", "Google Chrome";v="131"'
-      ),
-      "sec-ch-ua-mobile": "?0",
-      "sec-ch-ua-platform": '"Windows"',
-      "sec-fetch-dest": "empty",
-      "sec-fetch-mode": "cors",
-      "sec-fetch-site": "same-origin",
-      "user-agent": (
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-          "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
       ),
       "x-requested-with": "XMLHttpRequest",
   })
@@ -72,21 +61,6 @@ def create_session():
       domain=".firstcry.com",
   )
   session.cookies.set("_$FCC$_", "IN", domain=".firstcry.com")
-
-  # Warm up FirstCry session cookies just like a browser
-  try:
-    session.get(
-        "https://firstcry.com",
-        headers={
-            "accept": (
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            )
-        },
-        timeout=15,
-    )
-  except Exception:
-    pass
-
   return session
 
 
@@ -263,7 +237,6 @@ def run_single_check():
   previous_state = load_state()
   fetch_ok, products = fetch_api_products()
 
-  # Protect state.json: if FirstCry blocked/failed this check, do NOT wipe previous_state!
   if not fetch_ok or len(products) == 0:
     print(
         f"Skipping state update (fetch_ok={fetch_ok}, items={len(products)})"
